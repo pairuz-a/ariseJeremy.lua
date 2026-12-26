@@ -10,8 +10,23 @@ local GameEvents     = require(ReplicatedStorage.Modules.GameEvents)
 local ClientData     = require(LocalPlayer.PlayerScripts:WaitForChild("ClientDataController"))
 
 local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
+local function replace_once(src, needle, repl)
+    local a, b = string.find(src, needle, 1, true)
+    if not a then
+        return src
+    end
+    return string.sub(src, 1, a - 1) .. repl .. string.sub(src, b + 1)
+end
 local uiOk, Library = pcall(function()
-    return loadstring(game:HttpGet(repo .. "Library.lua"))()
+    local src = game:HttpGet(repo .. "Library.lua")
+    src = src:gsub("\r\n", "\n")
+    src = replace_once(src,
+        "local protectgui = protectgui or (syn and syn.protect_gui) or function() end",
+        "local protectgui = function() end")
+    src = replace_once(src,
+        "local gethui = gethui or function()\n    return CoreGui\nend",
+        "local gethui = function()\n    return game:GetService(\"Players\").LocalPlayer:WaitForChild(\"PlayerGui\")\nend")
+    return loadstring(src)()
 end)
 if not uiOk or not Library then
     error("[WW] failed to load Obsidian UI: " .. tostring(Library))
@@ -19,6 +34,7 @@ end
 
 local Options = Library.Options
 local Toggles = Library.Toggles
+local Labels = Library.Labels
 
 Library.ShowToggleFrameInKeybinds = true
 
@@ -678,7 +694,7 @@ LocalPlayer.Idled:Connect(function()
 end)
 
 local function setLabel(index, text)
-    local opt = Options[index]
+    local opt = Labels[index]
     if opt and opt.SetText then
         pcall(opt.SetText, opt, text)
     end
@@ -711,9 +727,9 @@ local function bindToggle(group, key, index, text, tooltip, callback)
 end
 
 local Tabs = {
-    Farm = Window:AddTab("Farm", "zap"),
-    Economy = Window:AddTab("Economy", "coins"),
-    Safety = Window:AddTab("Safety", "shield"),
+    Farm = Window:AddTab("Farm", "zap", nil, 1),
+    Economy = Window:AddTab("Economy", "coins", nil, 2),
+    Safety = Window:AddTab("Safety", "shield", nil, 3),
 }
 
 local FarmBox = Tabs.Farm:AddGroupbox({
@@ -721,6 +737,7 @@ local FarmBox = Tabs.Farm:AddGroupbox({
     Name = "Farming",
     Description = "Arise, attack, cleanup",
     IconName = "zap",
+    PopOut = false,
 })
 
 bindToggle(FarmBox, "autoArise", "ww_autoArise", "Auto Arise", "Fire StartArise on the current target")
@@ -749,6 +766,7 @@ local StatusBox = Tabs.Farm:AddGroupbox({
     Name = "Live Status",
     Description = "Updated continuously",
     IconName = "activity",
+    PopOut = false,
 })
 
 StatusBox:AddLabel("ww_Target", { Text = "Target: —", DoesWrap = true })
@@ -763,6 +781,7 @@ local EconBox = Tabs.Economy:AddGroupbox({
     Name = "Economy",
     Description = "Selling and progression",
     IconName = "coins",
+    PopOut = false,
 })
 
 bindToggle(EconBox, "autoSell", "ww_autoSell", "Smart Bulk Sell", "Sell lowest value when backpack fills")
@@ -776,6 +795,7 @@ local TuneBox = Tabs.Economy:AddGroupbox({
     Name = "Tuning",
     Description = "Live behavior adjustments",
     IconName = "sliders-horizontal",
+    PopOut = false,
 })
 
 TuneBox:AddSlider("ww_sellKeepFree", {
@@ -829,6 +849,7 @@ local SafetyBox = Tabs.Safety:AddGroupbox({
     Name = "Biome Safety",
     Description = "Never wander into locked arenas",
     IconName = "shield",
+    PopOut = false,
 })
 
 bindToggle(SafetyBox, "respectBiomeLocks", "ww_respectBiomeLocks", "Respect Biome Locks", "Only target/enter biomes unlocked by your Rebirths")
@@ -853,6 +874,7 @@ local InfoBox = Tabs.Safety:AddGroupbox({
     Side = "Right",
     Name = "Notes",
     IconName = "info",
+    PopOut = false,
 })
 
 InfoBox:AddLabel(
