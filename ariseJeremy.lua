@@ -41,6 +41,7 @@ local RebirthShopConfig  = safeRequire({"Config", "RebirthShopConfig"})
 local PlaytimeGiftConfig = safeRequire({"Config", "PlaytimeGiftConfig"})
 local BrewConfig         = safeRequire({"Config", "BrewConfig"})
 local DungeonConfig      = safeRequire({"Config", "DungeonConfig"})
+local StatsCalculator    = safeRequire({"Modules", "StatsCalculator"})
 
 local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
 local function replace_once(src, needle, repl)
@@ -271,6 +272,12 @@ end
 
 local function capacityOf(d)
     local base = tonumber(d.BaseCapacity) or 20
+    if StatsCalculator and type(StatsCalculator.ComputeStats) == "function" then
+        local ok, stats = pcall(StatsCalculator.ComputeStats, d)
+        if ok and type(stats) == "table" and type(stats.Capacity) == "number" then
+            return math.floor(base + stats.Capacity)
+        end
+    end
     local upgrades = d.RebirthUpgrades or {}
     local bonus = (tonumber(upgrades.CapacityBonus) or 0) * 5
     return base + bonus
@@ -575,6 +582,10 @@ local function warpToBiome(biomeId)
     if not biomeUnlocked(biomeId) then
         return false
     end
+    local _, _, hrpNow = getCharacterParts()
+    if hrpNow and biomeAt(hrpNow.Position) == biomeId then
+        return false
+    end
     local now = os.clock()
     if now - WarpState.lastAt < Config.warpCooldown then
         return false
@@ -671,6 +682,35 @@ local function currentQuest()
     return nil
 end
 
+local function activeQuestBiome()
+    if not Config.autoQuest then
+        return nil
+    end
+    local q = currentQuest()
+    if type(q) ~= "table" or q.Completed == true then
+        return nil
+    end
+    local tb = q.TargetBiome
+    if type(tb) ~= "string" or tb == "" then
+        return nil
+    end
+    if not biomeUnlocked(tb) then
+        return nil
+    end
+    return tb
+end
+
+local function wildFocusBiome()
+    if not Config.bestAreaOnly then
+        return nil
+    end
+    local questBiome = activeQuestBiome()
+    if questBiome then
+        return questBiome
+    end
+    return bestUnlockedBiomeId()
+end
+
 local function collectTargets(mode)
     local folder = aliveFolder()
     if not folder then
@@ -680,8 +720,8 @@ local function collectTargets(mode)
     local me = LocalPlayer.UserId
     local now = os.clock()
     local bestBiome = nil
-    if mode == "wild" and Config.bestAreaOnly then
-        bestBiome = bestUnlockedBiomeId()
+    if mode == "wild" then
+        bestBiome = wildFocusBiome()
     end
     for _, model in ipairs(folder:GetChildren()) do
         if model:IsA("Model") then
@@ -798,7 +838,12 @@ local function placeNear(pos, radius, biomeId)
     local dist = (pos - hrp.Position).Magnitude
     if not (DungeonState.inRun and Config.autoDungeon) then
         local here = biomeAt(hrp.Position)
-        local needWarp = (biomeId and here ~= biomeId) or dist > (tonumber(Config.warpMinDistance) or 90)
+        local needWarp = false
+        if biomeId then
+            needWarp = here ~= biomeId
+        else
+            needWarp = dist > (tonumber(Config.warpMinDistance) or 90)
+        end
         if needWarp and Config.autoWarp and biomeId and warpToBiome(biomeId) then
             return "warping"
         end
@@ -982,9 +1027,9 @@ local function updateCombat(now)
             valid = isBossModel(model) and (Config.bossId == "" or Config.bossId == "Auto" or Config.bossId == target.id)
         elseif valid and mode == "wild" then
             valid = isWildModel(model)
-            if valid and Config.bestAreaOnly then
-                local best = bestUnlockedBiomeId()
-                if best and model:GetAttribute("BiomeId") ~= best then
+            if valid then
+                local focus = wildFocusBiome()
+                if focus and model:GetAttribute("BiomeId") ~= focus then
                     valid = false
                 end
             end
@@ -1263,19 +1308,21 @@ local function tryRebirth()
 end
 
 local function rebirthUpgradeCost(def, level)
+    local fallback = (tonumber(def.BaseCost) or 1) + (tonumber(def.CostStep) or 1) * level
     if RebirthShopConfig and type(RebirthShopConfig.GetCost) == "function" then
-        local ok, cost = pcall(RebirthShopConfig.GetCost, def, level)
-        if ok and type(cost) == "number" then
+        local id = def.Id or def
+        local ok, cost = pcall(RebirthShopConfig.GetCost, id, level)
+        if ok and type(cost) == "number" and cost < 999999 then
             return cost
         end
-        local ok2, cost2 = pcall(RebirthShopConfig.GetCost, def.Id, level)
-        if ok2 and type(cost2) == "number" then
-            return cost2
+        if id ~= def then
+            local ok2, cost2 = pcall(RebirthShopConfig.GetCost, def, level)
+            if ok2 and type(cost2) == "number" and cost2 < 999999 then
+                return cost2
+            end
         end
     end
-    local base = tonumber(def.BaseCost) or 1
-    local step = tonumber(def.CostStep) or 1
-    return base + step * level
+    return fallback
 end
 
 local function tryRebirthUpgrades()
@@ -1668,7 +1715,9 @@ local function updateDungeon(now)
     if not Config.autoDungeon then
         if DungeonState.managed then
             DungeonState.managed = false
-            if DungeonState.inRun or DungeonState.myParty then
+            if DungeonState.inRun then
+                fire("DungeonAction", "LeaveDungeon")
+            elseif DungeonState.myParty then
                 fire("DungeonAction", "LeaveParty")
             end
             DungeonState.inRun = false
@@ -1690,7 +1739,8 @@ local function updateDungeon(now)
             if now >= DungeonState.nextActionAt then
                 DungeonState.nextActionAt = now + 1.5
                 DungeonState.paused = true
-                fire("DungeonAction", "LeaveParty")
+                DungeonState.inRun = false
+                fire("DungeonAction", "LeaveDungeon")
                 DungeonState.statusText = "stop floor reached (" .. tostring(hud.Floor) .. ")"
                 local _, _, hrp = getCharacterParts()
                 releaseAnchor(hrp)
@@ -1817,7 +1867,9 @@ onEvent("DungeonState", function(p)
         end
     elseif p.Type == "RunHud" then
         DungeonState.hud = p
-        DungeonState.inRun = true
+        if Config.autoDungeon and not DungeonState.paused then
+            DungeonState.inRun = true
+        end
         DungeonState.lastHudAt = now
         local floor = tonumber(p.Floor) or 0
         if floor ~= DungeonState.lastFloor then
@@ -2394,7 +2446,11 @@ getgenv().__WW_STOP = function()
     pcall(function()
         fire("StopAttack")
     end)
-    if DungeonState.managed or DungeonState.inRun then
+    if DungeonState.inRun then
+        pcall(function()
+            fire("DungeonAction", "LeaveDungeon")
+        end)
+    elseif DungeonState.managed or DungeonState.myParty then
         pcall(function()
             fire("DungeonAction", "LeaveParty")
         end)
